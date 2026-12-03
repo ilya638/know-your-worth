@@ -1,0 +1,12 @@
+{
+  "name": "know-your-worth",
+  "version": "0.3.0",
+  "private": true,
+  "engines": {
+    "node": "22.x"
+  },
+  "scripts": {
+    "start": "node api.cjs",
+    "test": "node api.cjs --test"
+  }
+}
