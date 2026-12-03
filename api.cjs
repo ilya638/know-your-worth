@@ -1,6 +1,7 @@
 'use strict';
 const http=require('node:http');
 const assert=require('node:assert/strict');
+const catalog=require('./catalog.cjs');
 const boards=['VeoliaEnvironnementSA','EnviriCorporation','PilotCompany','knobelsdorffenterprises','AsburyCommunities','Wabtec','REXEL1','Expeditors'];
 const base='https://api.smartrecruiters.com/v1/companies/';
 const cache=new Map(), pending=new Map(), limits=new Map();
@@ -36,7 +37,7 @@ const stateCodes={alabama:'AL',alaska:'AK',arizona:'AZ',arkansas:'AR',california
 const norm=s=>String(s||'').trim().replace(/\s+/g,' ').toLowerCase();
 function parsePlace(value){const pieces=value.split(',').map(x=>x.trim());const city=pieces[0], region=pieces[1]||'';if(pieces.length>2||!city&&region)throw Error('Enter a city, optionally followed by a state.');const state=region?(stateCodes[norm(region)]||region.toUpperCase()):'';if(state&&!Object.values(stateCodes).includes(state))throw Error('Use a valid U.S. state, e.g. WA.');return {city,state};}
 function matchesPlace(loc,place){if(!place.city)return true;return norm(loc?.city)===norm(place.city)&&(!place.state||(stateCodes[norm(loc?.region)]||String(loc?.region||'').toUpperCase())===place.state);}
-async function search(q,place){
+async function liveSearch(q,place){
  const searchTerm=queryFor(q), lists=await Promise.allSettled(boards.map(async b=>{const u=new URL(base+b+'/postings');u.search=new URLSearchParams({q:searchTerm,country:'us',destination:'PUBLIC',limit:'40'});if(place.city)u.searchParams.set('city',place.city);if(place.state)u.searchParams.set('region',place.state);const j=await get(u);if(!Array.isArray(j.content))throw Error('Invalid feed');return {board:b,items:j.content.filter(p=>String(p.location?.country||'').toLowerCase()==='us'&&matchesPlace(p.location,place)&&relevant(p.name||'',q)).slice(0,5)};}));
  const good=lists.filter(x=>x.status==='fulfilled').map(x=>x.value);
  if(!good.length)throw Error('Employer feeds unavailable');
@@ -54,6 +55,15 @@ async function search(q,place){
   return {title,company:d.company?.name||p.company?.name||b,location:[loc.city,loc.region].filter(Boolean).join(', ')||'United States',type:d.typeOfEmployment?.label||p.typeOfEmployment?.label||null,pay:payFrom(description),hours:hoursFrom(description),conditions:conditions(description),url,date:d.releasedDate||p.releasedDate||null};
  }));for(const x of group)if(x.status==='fulfilled'&&x.value)result.push(x.value);}
  return {jobs:result,boardsChecked:good.length,boardsTotal:boards.length,detailsAttempted:tasks.length,checkedAt:new Date().toISOString(),scope:'Selected employer career pages; not all U.S. vacancies.'};
+}
+async function search(q,place){
+ const [live,stored]=await Promise.allSettled([liveSearch(q,place),catalog.find(q,place)]);
+ if(live.status!=='fulfilled'&&stored.status!=='fulfilled')throw Error('All job feeds unavailable');
+ const a=live.status==='fulfilled'?live.value:{jobs:[],boardsChecked:0,boardsTotal:boards.length};
+ const b=stored.status==='fulfilled'?stored.value:{jobs:[],count:0,sources:{},updatedAt:null};
+ const seen=new Set(),jobs=[];
+ for(const j of [...a.jobs,...b.jobs]){const id=j.id||j.url;if(seen.has(id))continue;seen.add(id);jobs.push(j);}
+ return {...a,jobs,catalogCount:b.count,catalogSources:b.sources,catalogUpdatedAt:b.updatedAt,catalogUnavailable:stored.status!=='fulfilled',liveUnavailable:live.status!=='fulfilled'};
 }
 function cacheKey(q,place){return JSON.stringify([norm(q),norm(place.city),place.state]);}
 async function cached(q,place){const k=cacheKey(q,place),now=Date.now();const old=cache.get(k);if(old&&now-old.time<5*60*1000)return old.data;if(pending.has(k))return pending.get(k);const p=search(q,place).then(data=>{if(cache.size>=60)cache.delete(cache.keys().next().value);cache.set(k,{time:Date.now(),data});return data;}).finally(()=>pending.delete(k));pending.set(k,p);return p;}
